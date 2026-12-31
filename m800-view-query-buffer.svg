@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="816" viewBox="0 0 1120 816" role="img" aria-labelledby="title desc">
+  <title id="title">M800 全量视图查询的 RDMA Write 回写缓冲区</title>
+  <desc id="desc">从低地址到高地址依次为 48 字节帧头、P 字节单集群视图和未使用空间。左侧按每行 8 字节展开帧头，右侧按编码顺序展开节点、地址和命名空间成员。</desc>
+  <defs>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif; fill: #18373e; font-size: 17px; }
+      .title { font-size: 26px; font-weight: bold; }
+      .label { font-size: 20px; font-weight: bold; }
+      .hint { font-size: 16px; fill: #49636b; }
+      .offset { font-size: 16px; fill: #365365; font-family: "DejaVu Sans Mono", Consolas, monospace; }
+      .field { font-size: 17px; font-family: "DejaVu Sans Mono", Consolas, monospace; }
+      .white { fill: #fff; }
+      .green { fill: #086d5d; }
+      .blue { fill: #285c86; }
+    </style>
+    <pattern id="unused" width="10" height="10" patternUnits="userSpaceOnUse">
+      <rect width="10" height="10" fill="#f2f5f6"/>
+      <path d="M0 10L10 0" stroke="#d7e0e4" stroke-width="1.5"/>
+    </pattern>
+  </defs>
+  <rect width="1120" height="816" fill="#fff"/>
+  <text x="32" y="43" class="title">M800 视图查询 · RDMA Write 回写布局</text>
+  <text x="1088" y="42" text-anchor="end" class="hint">V1　/　字节偏移从缓冲区首地址算起</text>
+  <g class="frame">
+    <rect x="32" y="103" width="236" height="82" fill="#285c86"/>
+    <rect x="268" y="103" width="600" height="82" fill="#087c6c"/>
+    <rect x="868" y="103" width="220" height="82" fill="url(#unused)" stroke="#bccdd2"/>
+    <path d="M32 91V103 M268 91V103 M868 91V103 M1088 91V103" stroke="#49636b" stroke-width="1.5"/>
+    <text x="32" y="83" class="offset">0</text>
+    <text x="1088" y="83" class="offset" text-anchor="end">capacity</text>
+    <g text-anchor="middle">
+      <text x="268" y="83" class="offset">48</text>
+      <text x="868" y="83" class="offset">48 + P</text>
+      <text x="150" y="137" class="label white">帧头 · Header</text>
+      <text x="150" y="165" class="white">48 B</text>
+      <text x="568" y="137" class="label white">单集群视图 · Payload</text>
+      <text x="568" y="165" class="white">P = payloadBytes</text>
+      <text x="978" y="137" class="label">未使用空间</text>
+      <text x="978" y="165">不参与解码</text>
+    </g>
+    <path d="M32 194V204H340 M560 204H868V194" fill="none" stroke="#78909a" stroke-width="1.5"/>
+    <text x="450" y="210" class="offset" text-anchor="middle">有效帧长 = 48 + P</text>
+    <text x="1088" y="210" text-anchor="end" class="hint">示意图未按长度等比绘制</text>
+  </g>
+
+  <!-- Header: each row spans 8 bytes and each half-row spans 4 bytes. -->
+  <text x="32" y="257" class="label blue">帧头字段</text>
+  <text x="496" y="257" class="hint" text-anchor="end">每行 8 B，按偏移递增</text>
+  <rect x="32" y="277" width="464" height="345" rx="6" fill="#f2f7fc" stroke="#b9cedf"/>
+  <rect x="33" y="278" width="462" height="44" fill="#dceaf5"/>
+  <path d="M100 277V622 M298 277V322 M298 372V422 M32 322H496 M32 372H496 M32 422H496 M32 472H496 M32 522H496 M32 572H496" stroke="#b9cedf" fill="none"/>
+  <g text-anchor="middle">
+    <text x="66" y="306" class="hint">偏移</text>
+    <text x="199" y="306" class="hint">+0 至 +3</text>
+    <text x="397" y="306" class="hint">+4 至 +7</text>
+    <text x="66" y="353" class="offset">0</text>
+    <text x="298" y="353" class="field">magic</text>
+    <text x="66" y="403" class="offset">8</text>
+    <text x="199" y="403" class="field">formatVersion</text>
+    <text x="397" y="403" class="field">headerBytes</text>
+    <text x="66" y="453" class="offset">16</text>
+    <text x="298" y="453" class="field">taskNonce</text>
+    <text x="66" y="503" class="offset">24</text>
+    <text x="298" y="503" class="field">sourceEpoch</text>
+    <text x="66" y="553" class="offset">32</text>
+    <text x="298" y="553" class="field">payloadBytes</text>
+    <text x="66" y="603" class="offset">40</text>
+    <text x="298" y="603" class="field">payloadChecksum</text>
+  </g>
+  <rect x="32" y="645" width="464" height="113" rx="6" fill="#f2f7fc" stroke="#b9cedf"/>
+  <text x="50" y="677" class="label blue">回写校验</text>
+  <text x="50" y="708">KV CQE 返回命令状态，成功后核对任务序号。</text>
+  <text x="50" y="738" class="field">payloadChecksum = XXH64(payload, 0)</text>
+
+  <!-- Payload: the nested areas repeat within each parent record. -->
+  <text x="532" y="257" class="label green">负载编码顺序</text>
+  <text x="1088" y="257" class="hint" text-anchor="end">从偏移 48 开始，按行向下读取</text>
+  <rect x="532" y="277" width="556" height="45" rx="5" fill="#d6eee8"/>
+  <text x="550" y="306" class="field">nodeCount (4 B)</text>
+  <rect x="532" y="332" width="556" height="248" rx="6" fill="#f0f9f6" stroke="#8ecabc"/>
+  <text x="550" y="364" class="label green">节点记录 × nodeCount</text>
+  <text x="1070" y="363" text-anchor="end" class="hint">固定部分 28 B / 节点</text>
+  <text x="550" y="397" class="field">localNodeId → nodeType → nodeVersion</text>
+  <text x="550" y="426" class="field">nodeState → endpointCount</text>
+  <rect x="552" y="443" width="516" height="119" rx="5" fill="#fff" stroke="#8ecabc"/>
+  <text x="570" y="473" class="green" font-weight="bold">地址记录 × endpointCount</text>
+  <text x="1050" y="473" text-anchor="end" class="hint">IPv4 20 B / IPv6 32 B</text>
+  <text x="570" y="506" class="field">addressFamily → addressBytes → address</text>
+  <text x="570" y="535" class="field">port → protocol</text>
+  <rect x="532" y="590" width="556" height="45" rx="5" fill="#d6eee8"/>
+  <text x="550" y="619" class="field">kvnsCount (4 B)</text>
+  <rect x="532" y="645" width="556" height="113" rx="6" fill="#f0f9f6" stroke="#8ecabc"/>
+  <text x="550" y="677" class="label green">命名空间记录 × kvnsCount</text>
+  <text x="1070" y="676" text-anchor="end" class="hint">固定部分 12 B / 命名空间</text>
+  <text x="550" y="709" class="field">localKvnsId → memberCount</text>
+  <text x="550" y="738" class="field">localNodeId (8 B) × memberCount</text>
+  <text x="32" y="794" class="hint">整数使用小端序，IP 地址使用网络字节序。字段之间无填充。</text>
+  <text x="1088" y="794" text-anchor="end" class="hint">校验范围仅含负载 [48, 48 + P)</text>
+</svg>
