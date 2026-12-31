@@ -92,8 +92,8 @@
   <text x="550" y="619" class="field">kvnsCount (4 B)</text>
   <rect x="532" y="645" width="556" height="113" rx="6" fill="#f0f9f6" stroke="#8ecabc"/>
   <text x="550" y="677" class="label green">命名空间记录 × kvnsCount</text>
-  <text x="1070" y="676" text-anchor="end" class="hint">固定部分 12 B / 命名空间</text>
-  <text x="550" y="709" class="field">localKvnsId → memberCount</text>
+  <text x="1070" y="676" text-anchor="end" class="hint">固定部分 8 B / 命名空间</text>
+  <text x="550" y="709" class="field">localKvnsId (4 B) → memberCount (4 B)</text>
   <text x="550" y="738" class="field">localNodeId (8 B) × memberCount</text>
   <text x="32" y="794" class="hint">整数使用小端序，IP 地址使用网络字节序。字段之间无填充。</text>
   <text x="1088" y="794" text-anchor="end" class="hint">校验范围仅含负载 [48, 48 + P)</text>
