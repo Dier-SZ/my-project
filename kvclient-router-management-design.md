@@ -1,6 +1,6 @@
 # KV Client 路由管理模块设计
 
-本文定义 Router 从 namespace 和 key 得到 NodeId 的路由规则、Snapshot 集成方式和 Scheduler 上下游契约。Router 不负责建立连接、选择 QP 或执行 IO。
+本文基于 PR 2185 的 `kv_semantics/kvclient` Router 接口，同时对比 PR 中保留的旧 `kv::Router` 策略。新 Router 负责从 namespace 和 key 得到 NodeId，不负责建立连接、选择 QP 或执行 IO。
 
 ## 1. 定位和边界
 
@@ -8,7 +8,7 @@
 
 Router 不负责视图拉取、节点健康判断、endpoint 选择、TCP/RoCE 连接、QP credit、批处理、发送和响应。ConnectionManager 将 Router 返回的 NodeId 转换成具体连接。Scheduler 负责按 NodeId 拆分任务并恢复输入顺序。
 
-系统保留 Legacy Router 策略作为独立适配方向。第一阶段只实现 `VirtualNodeRing`，策略不进入当前 Build 接口，不实现 Legacy Router 适配，也不允许在未识别策略时静默降级。
+PR 同时保留旧 `kv::Router`，它支持 Ring Hash、Maglev、连续块亲和和 Batch TopK。新 `kvclient::Router` 第一阶段默认使用 `VirtualNodeRing`。策略必须通过显式 `RouterPolicy` 配置选择，新旧 Router 通过适配层隔离，不能根据旧配置隐式推断，也不能在未识别策略时静默降级。
 
 ## 2. 数据结构定义
 
@@ -17,6 +17,11 @@ Router 不负责视图拉取、节点健康判断、endpoint 选择、TCP/RoCE �
 ```cpp
 using KvnsId = uint32_t;
 using ResolvedKey = BinaryKey;
+
+struct GlobalView {
+    std::unordered_map<NodeId, NodeView> nodeViews;
+    std::unordered_map<KvnsId, std::vector<NodeId>> kvnsViews;
+};
 
 struct RouterImpl {
     struct VirtualNode {
@@ -28,88 +33,11 @@ struct RouterImpl {
 };
 ```
 
-`GlobalView` 使用视图管理文档中的唯一公共定义。Router 不重新定义该结构，只读取 `nodeViews` 和 `kvnsViews`。
-
-### 路由管理数据结构类图
-
-```plantuml
-@startuml
-title Router data structures
-
-class GlobalView
-class NodeView
-class Snapshot {
-    +GlobalEpoch globalEpoch
-    +GlobalView view
-    +shared_ptr<const Router> router
-    +RouteKeys(kvns, keys, nodes)
-}
-
-class Router {
-    +Build(view, virtualNodes, out)
-    +RouteKeys(kvns, keys, nodes)
-}
-
-class RouterImpl {
-    +map<KvnsId, Ring> dhtViews
-}
-
-class VirtualNode {
-    +uint64 position
-    +NodeId node
-}
-
-class Ring {
-    +vector<VirtualNode> nodes
-    +Locate(hash)
-}
-
-class Scheduler {
-    +SelectSnapshot()
-    +RouteAndGroup(command)
-    +SubmitBatch(subBatch)
-}
-
-class SubTask {
-    +NodeId nodeId
-    +vector<size_t> originalIndices
-    +optional<PathId> keepAliveTarget
-}
-
-class ConnectionManager {
-    +SelectConnection(pathRequest)
-    +SelectQP(selection, batchIo)
-}
-
-GlobalView "1" o-- "0..*" NodeView
-Snapshot "1" *-- "1" GlobalView
-Snapshot "1" *-- "1" Router
-Router "1" *-- "1" RouterImpl
-RouterImpl "1" *-- "0..*" Ring
-Ring "1" *-- "1..*" VirtualNode
-Scheduler ..> Snapshot : selects
-Scheduler ..> Router : RouteKeys
-Scheduler "1" *-- "0..*" SubTask : creates
-Scheduler ..> ConnectionManager : submits paths
-
-note right of Router
-One immutable router per Snapshot.
-One ring per KvnsId.
-end note
-
-note right of Scheduler
-Keeps originalIndices so results
-return in input order.
-end note
-
-@enduml
-```
-
 第一阶段的 ring 稳定性规则如下：hash 算法固定为 `xxhash64`，虚拟节点位置由 `namespaceId`、`nodeId` 和 `vnodeIndex` 的固定宽度二进制编码计算。ring 按 `(position, nodeId, vnodeIndex)` 排序，hash 冲突时使用完整排序键打破平局。同一个 `GlobalView`、`RouterPolicy` 和 `virtualNodes` 配置重复构造时必须得到相同 ring。`virtualNodes` 必须大于 0，默认值为 128。
 
 `kvnsViews` 定义每个全局 namespace 的成员 Node。相同 `LocalKvnsId` 自动合并为同一个全局 namespace，Router 不感知 source 层级。`dhtViews` 为每个 namespace 保存排序后的虚拟节点数组。Ring 查找需要支持尾部回绕。空 namespace、没有可用 Node、重复 NodeId 和非法 NodeId 必须在构造或路由时返回明确错误。
 
-Router 构造只把 `NodeState::Up` 的节点加入新 ring。`Down` 节点不接收新任务。本设计只定义 `Up` 和 `Down`，不增加 `Draining` 状态。某个 namespace 没有 `Up` 节点时，Router 构造失败，ViewManager 不发布 candidate。Router 不根据连接状态临时改选节点，连接不可用交给 ConnectionManager 处理。
+Router 构造只把 `NodeState::Up` 的节点加入新 ring。`Down` 节点不接收新任务。`Draining` 节点不加入新 Snapshot 的 ring，但旧 Snapshot 中已经路由到该节点的在途任务可以继续使用旧 Router，直到任务结束或 ConnectionManager 按排空策略终止。某个 namespace 没有 `Up` 节点时，Router 构造失败，ViewManager 不发布 candidate。Router 不根据连接状态临时改选节点，连接不可用交给 ConnectionManager 处理。
 
 ### 新 Router 接口
 
@@ -124,7 +52,7 @@ public:
 };
 ```
 
-后续扩展可以显式增加策略配置：
+建议将策略配置显式放入构造参数或 Snapshot 配置中：
 
 ```cpp
 enum class RouterPolicy {
@@ -136,7 +64,7 @@ enum class RouterPolicy {
 };
 ```
 
-第一阶段不实现旧策略适配。后续若增加策略，必须扩展接口或增加独立策略构造器，不能改变当前 `Router::Build` 的隐含行为。
+第一阶段只实现 `VirtualNodeRing`。旧策略由独立适配层调用旧 `kv::Router`，不与新 Router 共享内部 ring，也不在同一个 Snapshot 中混用。
 
 ### 旧 Router 策略
 
@@ -185,7 +113,7 @@ Status RouteKeys(KvnsId kvns,
 
 Snapshot 只是把调用转发到其绑定 Router，并保证 epoch 一致。Scheduler 先选择 Snapshot，再调用 Snapshot 的 `RouteKeys`。任务不能在执行中途切换到新的 Router。
 
-任务创建时固定 `SnapshotRef`。View 更新后，在途任务继续使用旧 Snapshot 和旧 Router，新任务只选择当前已提交的 Snapshot。旧 Snapshot 由任务持有的引用计数回收。旧 Snapshot 中的 Down 节点是否继续服务旧任务由 ConnectionManager 依据连接排空策略处理，Router 不在任务执行期间动态改选节点。
+任务创建时固定 `SnapshotRef`。View 更新后，在途任务继续使用旧 Snapshot 和旧 Router，新任务只选择当前已提交的 Snapshot。旧 Snapshot 由任务持有的引用计数回收。`Draining` 节点允许旧任务继续使用，排空超时或连接失败由 ConnectionManager 处理，Router 不在任务执行期间动态改选节点。
 
 ### Scheduler 契约
 
@@ -262,7 +190,7 @@ ConfigFile --> KVClient: ViewConfig and transport config
 KVClient -> ViewManager: Init(ViewConfig)
 ViewManager -> ViewManager: validate mode, role, source and node identities
 ViewManager -> ViewManager: build bootstrap GlobalView from cluster entries
-ViewManager -> Router: Build(bootstrap GlobalView, virtualNodes)
+ViewManager -> Router: Build(bootstrap GlobalView, policy, virtualNodes)
 Router --> ViewManager: immutable bootstrap Router
 ViewManager -> ViewManager: create bootstrap Snapshot
 ViewManager --> Scheduler: publish Snapshot
@@ -276,8 +204,8 @@ KVClient <-- ViewManager: initialization complete
 @startuml
 title Routing update with in-flight task
 participant ViewManager
-participant "Task using V100" as OldTask
-participant "Task using V101" as NewTask
+participant OldTask as Task using V100
+participant NewTask as Task using V101
 participant Router100
 participant Router101
 participant ConnectionManager
@@ -325,7 +253,7 @@ end note
 
 ### Shard R6：ConnectionManager 适配
 
-将 `SubTask.nodeId` 转换为 `PathRequest`，独立测试连接不存在、连接排空、QP 无 credit、重试和 KeepAlive 定向路径。Router 测试使用 fake ConnectionManager。
+将 `SubTask.nodeId` 转换为 `PathRequest`，独立测试连接不存在、连接 Draining、QP 无 credit、重试和 KeepAlive 定向路径。Router 测试使用 fake ConnectionManager。
 
 ### Shard R7：策略适配层
 
@@ -341,4 +269,4 @@ end note
 
 ## 结论
 
-Router 是绑定 Snapshot 的、每 namespace 独立 ring 的不可变路由器。它将逻辑路由和连接管理解耦，并把路由结果交给 Scheduler 分组。ConnectionManager、Transport 的连接和资源更新不属于 Router 的职责，Snapshot 发布也不等待连接侧确认。实现重点是策略配置边界、Snapshot 不可变性以及 Legacy Router 适配边界。
+PR 2185 的新 Router 是一个绑定 Snapshot 的、每 namespace 独立 ring 的不可变路由器。它将逻辑路由和连接管理解耦，并把路由结果交给 Scheduler 分组。ConnectionManager、Transport 的连接和资源更新不属于 Router 的职责，Snapshot 发布也不等待连接侧确认。当前最需要在实现前确定的是新 Router 的策略配置、Snapshot 不可变性以及新旧 Router 的适配边界。
